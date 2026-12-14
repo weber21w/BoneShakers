@@ -19,8 +19,8 @@ with tempfile.TemporaryDirectory(prefix="boneshakers-gameplay-") as tmp:
         "cc", "-std=gnu99", "-O1", "-g", "-Wall", "-Wextra", "-fsigned-char",
         "-Wno-unused-function", "-Wno-sign-compare", "-Wno-unused-const-variable",
         *( ["-fsanitize=address", "-fno-omit-frame-pointer"] if args.sanitize else [] ),
-        "-I", str(root / "tools/test_stubs"),
-        str(root / "tools/gameplay_net_test.c"), "-o", str(binary),
+        "-I", str(root / "tests/stubs"),
+        str(root / "tests/gameplay_net_test.c"), "-o", str(binary),
     ], check=True)
     test_env = os.environ.copy()
     if args.sanitize:

@@ -1,7 +1,7 @@
 /* Optional native AVR smoke fixture. Headless peripheral stubs adapted from
  * CUzeBoxEX tests/serial_link/catacombs_pair_headless.c. The ROM is unmodified;
  * controller buttons drive menus, and two inherited pipes form a UART cable.
- * Run through emulator_smoke.py, which supplies addresses from the current ELF.
+ * Run through tests/emulator_smoke.py, which supplies addresses from the current ELF.
  */
 #include <stdio.h>
 #include <stdlib.h>

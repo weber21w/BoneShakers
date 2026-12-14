@@ -2,43 +2,214 @@
 
 Uzebox skeleton racing and battle, based on James Howard's Arduboy game and
 ported by Lee Weber (D3thAdd3r). Includes eight tracks, eight battle arenas,
-Grand Prix, two-console UzeLink and two-to-four-player UzeNet online play.
+Grand Prix, two-console UzeLink, and two-to-four-player UzeNet online play.
 
 **[Download the latest BONESHKR.UZE](https://github.com/weber21w/BoneShakers/releases/latest/download/BONESHKR.UZE)**
 
 Copy only this file to your SD card. The padded UZE contains the complete game
-and appended data. Every online player must use the same build and player count.
-See [multiplayer setup and controls](MULTIPLAYER.md).
+and appended data; no separate runtime files are needed.
 
-## Build
+## Playing
 
-The standalone repository includes the Uzebox kernel and packrom source used
-for this game. On Ubuntu/Debian:
+| Screen | Controls |
+|---|---|
+| Title / menus | UP/DOWN moves the cursor; A/START confirms; B goes back. |
+| Track / arena selection | UP/DOWN selects a course; LEFT/RIGHT toggles race mirror. Multiplayer hosts use SELECT to switch RACE/BATTLE. |
+| Racing / battle | LEFT/RIGHT steers, B accelerates, A uses a weapon. |
+| Powerslide | Steer at speed and hold L, R, or SELECT. Countersteer to adjust the slide; release on pavement for a charged mini/super turbo. |
+| Race menu | START opens; UP/DOWN selects CONTINUE/QUIT; A/START confirms. |
+| Statistics | LEFT/RIGHT changes pages; A/START continues. |
+| Link lost | START returns to the title. |
+
+QUICK RACE and GRAND PRIX pause while the race menu is open. Multiplayer keeps
+running with neutral input for the local car. Confirming QUIT RACE ends the
+whole linked match; closing the menu with A does not also fire a weapon.
+
+### Races and Grand Prix
+
+Races have three laps, with normal and mirrored variants of every track:
+BONE YARD, GRAVE CIRCUIT, DEADMAN CURVE, CRYPT RUN, TOMBSTONE GP, BONE CANYON,
+SKULL VALLEY, and GRIM SWITCHBACK. A rotating course preview precedes the start.
+
+Grand Prix runs BONE YARD, GRAVE CIRCUIT, TOMBSTONE GP, SKULL VALLEY, CRYPT RUN,
+DEADMAN CURVE, BONE CANYON, and GRIM SWITCHBACK in that order. Points are
+9/6/3/1; ties use wins, second places, then the most recent race result.
+Difficulty tightens CPU steering and throttle discipline. CPUs use the same
+speed limits and pickup rules as humans, without rank-based catch-up boosts.
+
+Normal road speed reaches 85 MPH; off-road speed is capped at 32. Zip strips
+and charged turbos can reach 110. Drafting closely behind an aligned moving
+racer at 48+ MPH adds a 7 MPH speed-envelope bonus and faster acceleration.
+Powersliding breaks the wake; drafting cannot pass through barriers.
+
+After all human racers finish, AI completes the remaining field at twice the
+simulation rate, with a bounded fallback for stuck racers. Results show finish
+order and times, followed by two statistics pages:
+
+- MPH / HIT / DFT / TRB: top speed, weapon hits, drafting seconds, charged turbos.
+- TAK / BLK / PUP / ZIP: hits taken, shield blocks, pickups, zip activations.
+
+### Weapons
+
+Each course has four fixed pickups. A different pickup replaces the held
+weapon; the same weapon stays available for another racer. Race pickups return
+after 150 simulation ticks; battle pickups return after 120, flashing during
+the last 30 ticks. At the nominal 30 Hz simulation rate these are five and four
+seconds. CPU racers collect and use the same weapons.
+
+| Weapon | Effect |
+|---|---|
+| BONE SHOT | Straight projectile; speed loss and a short spin on impact. |
+| SKULL MINE | Dropped behind the racer; stronger impact. One active mine per racer, with a brief owner-safe arming period. |
+| HEX | Slows the nearest valid racer ahead and cancels boost. Kept if no target is available. |
+| SHIELD | Blocks one attack, expires after 60 ticks, and clears an existing HEX. |
+
+Hit recovery prevents repeated attacks from permanently stunning a racer.
+
+### Battle
+
+Arenas are CRANIUM, CLAVICLE, RADIUS, MANDIBLE, STERNUM, SCAPULA, FEMUR, and
+TIBIA. Each racer starts with three balloons. Weapon hits remove one balloon;
+SHIELD prevents the loss and reflects BONE SHOT back in Battle. Eliminated
+racers leave play, and the local camera/HUD follows a surviving racer.
+
+The last survivor wins. At the 180-second simulation limit, ties use remaining
+balloons, knockouts, hits, best hit chain, fewer hits taken, then racer ID.
+Successful hits within 90 ticks build a chain; hitting the last attacker back
+produces REVENGE. Four phased trap plates per arena warn before activating;
+they slow racers and cancel boost/drift without removing balloons. Their
+sequence varies deterministically by arena.
+
+Battle statistics show HIT/KO/TAK/BLK, PUP/MPH/TRB/TIM, then awards for hits,
+blocks, pickups, speed, and best chain. Racer collisions use closing velocity;
+CPUs avoid walls and active trap plates.
+
+## Multiplayer
+
+Choose MULTIPLAYER, then LINK GAME for a two-console UzeLink cable, or ONLINE
+GAME for two, three, or four consoles with one human per console. Remaining
+racer slots are CPUs. Every online player must use the same ROM build and
+player count. Player 1 chooses the course and race/battle mode after matching;
+other players wait. B cancels setup.
+
+Online play requires an already-provisioned ESP8266 with UART-v4 UzeNet
+firmware and an authenticated Room connection. The game uses 57600 baud,
+PA7 wired to ESP GPIO0 for flow control, and PD3 reset. Cable play uses 9600
+baud and holds the ESP in reset. A gameplay connection loss produces LINK LOST
+after approximately six seconds of waiting for confirmed inputs.
+
+Online humans are labeled PLAYER1 through PLAYER4. Single-player and cable
+modes use PLAYER/PLAYER2 and CPU labels; result markers follow the local racer.
+Finished humans switch to AI while the remaining humans complete the race.
+Online play waits for complete confirmed input frames; network latency can
+reduce the simulation rate. Room display names are not currently fetched.
+
+## Building and releases
+
+The standalone repository bundles the kernel and packrom sources used by this
+game. On Ubuntu/Debian:
 
 ```sh
 sudo apt-get install make g++ gcc-avr binutils-avr avr-libc python3
 python3 tools/build_release.py
 ```
 
-The deployable file is `dist/BONESHKR.UZE`. The build runs the UART endpoint,
-gameplay determinism and AddressSanitizer checks, then verifies the packaged
-ROM's CRC, padding, embedded identity and appended data.
+The deployable file is `dist/BONESHKR.UZE`. The script builds packrom and the
+AVR ROM, runs the native transport/gameplay and AddressSanitizer checks, then
+verifies CRC, padding, embedded identity, and appended data. It also works from
+`demos/BoneShakers` inside a complete Uzebox checkout.
 
-Every successful push to `main` automatically builds and tests the game and
-publishes a GitHub Release containing `BONESHKR.UZE`. The download link above
-always selects the newest successful release; failed builds leave it intact.
-Each release records its source commit and SHA-256 checksum.
+Every successful push to `main` publishes a GitHub Release with this single UZE
+asset. The download link above selects the latest successful release; failed
+builds leave it intact. Each release records its source commit and SHA-256.
 
-Two and four actual headless CUzeBox instances have passed online racing tests
-through a local TLS/UDP UzeNet Room, including matching physics checksums at
-frame 200. Two cable-linked emulators also matched at frame 1,000. Physical
-hardware and public Room connections remain untested. See [test details and
-reproduction commands](MULTIPLAYER.md#implementation-and-validation).
+## Source and maintenance
 
-## Source credits
+- `BoneShakers.c/.h` implement the game, renderer, menus, and simulation.
+- `SerialLink.c/.h` implement cable lockstep; `BoneNet.c/.h` implement UzeNet.
+- `*.inc` hold artwork and generated track, arena, and racer-view tables.
+- `kernel/` contains the kernel subset required for this Mode 22 build.
+- `vendor/uzenet/` contains the shared UART-v4 transport.
+- `tools/` contains build, packaging, and asset generators; `tests/` contains
+  native and emulator test harnesses.
 
-Uzebox kernel and packrom: Alec Bourque and Uzebox contributors, GPL-3.0-or-later.
-The bundled kernel snapshot includes the Mode 22 implementation used for this
-port. The UART-v4 transport comes from the UzeNet project; its source locations
-are recorded in [vendor/uzenet/README.md](vendor/uzenet/README.md).
-Original source copyright notices are retained. See [LICENSE](LICENSE).
+Edit `tools/generate_tracks.py` to change tracks. Each `TrackDef` supplies a
+closed center-line of cardinal/45-degree segments, optional blocking cells,
+zip locations, and four weapon pickups. The first path cell must be a
+north/south straight for the start-line artwork. The generator derives road
+textures/masks, diagonal side-fill wedges, eight-way AI headings, lap-progress
+fields, minimap glyphs, and pickup/zip tables. Race mirror is applied at runtime.
+
+```sh
+make -C default tracks         # TrackData.inc
+make -C default racer-views    # RacerViews.inc
+make -C default battle-arenas  # BattleData.inc
+make -C default assets         # All three
+```
+
+There are only three course-ID bits: eight tracks or eight arenas. Adding a
+ninth requires a setup-protocol change. Bit 11 selects battle, bits 12–14 select
+the course, and bit 15 selects race mirror. Online's first confirmed exchange
+carries that setup word; subsequent exchanges carry the controller byte and
+quit flag. Weapons, hazards, AI, and statistics derive from synchronized state.
+
+Cable and online transports share a 118-byte workspace. Packed maps/textures,
+eight-direction racer views, and reused battle statistics keep flash/SRAM
+small. Keep simulation independent of camera/UI and local timing. The build
+hashes simulation, asset, protocol, and build inputs into the Room compatibility
+identifier. The generated `BoneNetCompat.h` also supplies the ROM identity.
+
+Mode 22 requires AVR r1 to be zero after the nested inline-mixer HSYNC call.
+`tools/patch_mode22_inline_mixer.py` creates an r1-safe UART=2 mixer shadow with
+the same 28-cycle budget. Assembly link relaxation is disabled to preserve
+raster timing. Unused VSYNC music processing is disabled; scanline mixing and
+UART service stay active.
+
+## Validation
+
+```sh
+make -C default test
+python3 tests/test_gameplay_net.py --sanitize
+python3 tests/test_gameplay_net.py --capture /tmp/boneshakers-menus
+```
+
+The transport suite tests all player counts/slots, escaping, WAIT, dropped
+replies/retries, quit, cancellation/rejoin, malformed packets, timeout, and
+clock wrap. Gameplay tests run the actual state machine and compare canonical
+physics across all tracks/arenas, player viewpoints, and different waits,
+including controls, weapons, finishing, pause, quit, and errors. Optional menu
+captures require Python Pillow.
+
+Actual AVR execution can be checked with an existing CUzeBox source checkout:
+
+```sh
+python3 tests/emulator_smoke.py --emulator-root /path/to/cuzebox --pair
+python3 tests/test_online_pair.py --emulator-root /path/to/cuzebox \
+  --uzenet-root /path/to/uzenet-master --players 4
+```
+
+Online tests accept 2/3/4 players, require OpenSSL development tools and local
+socket access, and start a temporary TLS/UDP Room with test certificates and
+the Room's identity authorization test hook. UART/GPIO, firmware adapter,
+matchmaking, relay, and AVR game use their actual implementations. Logs go in
+`default/online-test/` or `default/online-test-4p/`; `--output` overrides this.
+
+Two and four headless CUzeBox instances have completed 200 online racing frames
+with matching physical-state checksums, distinct human slots, acceleration,
+and clean video/zero-register checks. Cable peers matched at frame 1,000.
+Physical hardware and public Room connections remain untested.
+
+## Credits and license
+
+Uzebox kernel and packrom: Alec Bourque and Uzebox contributors,
+GPL-3.0-or-later. The bundled kernel includes the Mode 22 implementation used
+for this port. Original copyright notices are retained; see [LICENSE](LICENSE).
+
+The UART-v4 sources were copied from UzeNet on 2026-12-13:
+`custom-firmware/client/un_minimal.{c,h}`, `un_minimal_avr.S`, `un_cancel.h`;
+`custom-firmware/include/un_wire.h`, `un_diagnostics.h`;
+`custom-firmware/src/un_wire.c`; and
+`uzenet-uzebox-client/uzenet_rom_identity.h`. AVR builds use the assembly
+minimal client; native tests use its C counterpart and wire codec. Never link
+both minimal implementations. Board connection/cancellation follows RCF1;
+BoneShakers uses deterministic input exchange rather than car snapshots.

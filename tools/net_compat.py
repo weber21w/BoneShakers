@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     files = set()
     for pattern in ("*.c", "*.h", "*.inc", "vendor/uzenet/*"):
-        files.update(p for p in ROOT.glob(pattern) if p.is_file())
+        files.update(p for p in ROOT.glob(pattern)
+                     if p.is_file() and p.suffix in {".c", ".h", ".s", ".S", ".inc"})
     files.discard(ROOT / "BoneNetCompat.h")
     files.update(ROOT / p for p in ("default/Makefile", "tools/net_compat.py"))
     digest = hashlib.sha256()

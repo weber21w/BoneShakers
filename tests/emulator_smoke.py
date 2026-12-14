@@ -56,7 +56,7 @@ def build(emulator, work, elf, online=False):
     command = [os.environ.get('CC', 'gcc'), '-std=gnu17', '-O2', '-ffunction-sections', '-fdata-sections',
                '-DHEADLESS=1', '-DFLAG_NOCONSOLE=1', '-DFLAG_SELFCONT=1', '-DENABLE_ESP=1',
                '-I' + str(work / 'include'), '-I' + str(emulator)]
-    command += defines + [str(ROOT / ('tools/online_smoke.c' if online else 'tools/emulator_smoke.c')), str(work / 'cu_avr.c')]
+    command += defines + [str(ROOT / ('tests/online_smoke.c' if online else 'tests/emulator_smoke.c')), str(work / 'cu_avr.c')]
     command += [str(emulator / name) for name in sources]
     if online:
         vendor = emulator / 'third_party/uzenet'

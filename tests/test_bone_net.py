@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix="boneshakers-net-") as directory:
     subprocess.run([
         "cc", "-std=gnu99", "-Wall", "-Wextra", "-Werror", "-O2",
         "-I", str(root / "vendor/uzenet"), "-I", str(root),
-        str(root / "tools/bone_net_test.c"),
+        str(root / "tests/bone_net_test.c"),
         str(root / "vendor/uzenet/un_minimal.c"),
         str(root / "vendor/uzenet/un_wire.c"), "-o", str(binary)
     ], check=True)

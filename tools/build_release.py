@@ -21,7 +21,7 @@ def main():
     subprocess.run(['make', '-C', str(ROOT/'default'), *options, 'clean'], check=True)
     subprocess.run(['make', '-C', str(ROOT/'default'), *options, '-j2'], check=True)
     subprocess.run(['make', '-C', str(ROOT/'default'), 'test'], check=True)
-    subprocess.run(['python3', str(ROOT/'tools/test_gameplay_net.py'), '--sanitize'], check=True)
+    subprocess.run(['python3', str(ROOT/'tests/test_gameplay_net.py'), '--sanitize'], check=True)
     out = ROOT / 'dist'
     out.mkdir(exist_ok=True)
     shutil.copyfile(ROOT/'default/BoneShakers.uze', out/'BONESHKR.UZE')

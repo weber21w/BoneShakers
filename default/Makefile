@@ -167,8 +167,8 @@ $(PROJECT).uze: $(PROJECT).hex gameinfo-online.properties ../tools/package_rom.p
 	python3 ../tools/package_rom.py verify $@
 
 test: ../BoneNetCompat.h
-	python3 ../tools/test_bone_net.py
-	python3 ../tools/test_gameplay_net.py
+	python3 ../tests/test_bone_net.py
+	python3 ../tests/test_gameplay_net.py
 	
 UNAME := $(shell sh -c 'uname -s 2>/dev/null || echo not')
 AVRSIZEFLAGS := -A ${TARGET}
