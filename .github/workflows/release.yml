@@ -1,0 +1,53 @@
+name: Build and publish UZE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: latest-uze
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make g++ gcc-avr binutils-avr avr-libc python3
+      - name: Build and validate the single UZE
+        run: python3 tools/build_release.py
+      - name: Publish latest successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer push superseded this build."
+            exit 0
+          fi
+          digest=$(sha256sum dist/BONESHKR.UZE | cut -d ' ' -f 1)
+          cat > dist/release-notes.md <<EOF
+          Built and tested from commit $GITHUB_SHA.
+
+          Download only BONESHKR.UZE. It contains the padded program and appended data; no separate SD files are required.
+
+          SHA-256: $digest
+          EOF
+          tag="build-$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/BONESHKR.UZE --clobber
+            gh release edit "$tag" --notes-file dist/release-notes.md --latest
+          else
+            gh release create "$tag" dist/BONESHKR.UZE --target "$GITHUB_SHA" --title "BoneShakers ${GITHUB_SHA:0:8}" --notes-file dist/release-notes.md --latest
+          fi
