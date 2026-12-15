@@ -103,7 +103,10 @@ seconds. The Room reserves the original seat for that device for 60 seconds;
 choose ONLINE GAME again with the same device certificate to reclaim it. The
 car keeps driving under AI during the absence, so its position and progress
 will have advanced when the player returns. After the reservation expires,
-the seat becomes available to anyone.
+the seat becomes available to anyone. The web emulator retains a short-lived
+reconnect token in that tab's session storage, so a dropped WebSocket and
+reconnection can reuse the original temporary device identity. Tokens expire
+after 60 seconds offline; certificate bytes stay on the server.
 
 If the host leaves during ordinary play, the lowest remaining human slot
 becomes host and the race continues. The last human leaving ends the match:
@@ -118,7 +121,8 @@ inputs and the explicit `RJ01` room key. The matching runtime changes are in
 [`tools/uzenet-rejoin.patch`](tools/uzenet-rejoin.patch); apply from a UzeNet
 source root with `git apply --ignore-whitespace /path/to/uzenet-rejoin.patch`, rebuild Room and the
 ESP firmware/web emulator, and refresh CUzeBox's pinned portable core with
-`custom-firmware/tools/sync_emulator.py`. Other games retain their existing
+`custom-firmware/tools/sync_emulator.py`. The patch also includes the opt-in
+browser identity lease and page connection changes. Other games retain their existing
 protocol behavior. The ROM rejects an older endpoint rather than using an
 ambiguous roster. Installing the ROM alone does not update these runtimes. The game uses
 57600 baud, PA7 wired to ESP GPIO0 for flow control, and PD3 reset. Cable play uses 9600
@@ -217,6 +221,7 @@ python3 tests/test_online_pair.py --emulator-root /path/to/cuzebox \
   --uzenet-root /path/to/uzenet-master --players 4 --join-interval 12
 python3 tests/emulator_smoke.py --emulator-root /path/to/cuzebox --profile
 python3 tests/test_room_rejoin.py --uzenet-root /path/to/uzenet-master
+python3 tests/test_browser_rejoin.py --uzenet-root /path/to/uzenet-master
 python3 tests/test_online_rejoin.py --emulator-root /path/to/cuzebox \
   --uzenet-root /path/to/uzenet-master
 python3 tests/test_online_rejoin.py --emulator-root /path/to/cuzebox \
@@ -247,8 +252,22 @@ four-seat profile also passes its existing loss/duplicate-packet test.
 Local native CUzeBox measurements improved online racing from about 6.3 to
 14.4 simulation ticks per second, close to offline racing at 14.5. The renderer
 still limits actual speed below the nominal 30 Hz target, and public-network
-latency may lower it further. Physical hardware and public Room connections
-remain untested.
+latency may lower it further. Physical hardware remains untested.
+
+The matching Room, browser endpoint and web emulator are deployed on
+[uzenet.us](https://uzenet.us/try/). Public testing used two real browser
+instances and the released ROM: each WebSocket was closed, AI kept the race
+running, the surviving player became host, and both original device identities
+reclaimed their original cars. The browsers then reached matching physics
+checkpoints. Deployment keeps rollback copies of the previous service binaries
+and web assets.
+
+The optional `tests/test_online_public.js` uses Playwright and creates two
+short-lived public guest sessions. Run it explicitly with Playwright available
+on `NODE_PATH`; it uses `dist/BONESHKR.UZE` and `default/BoneShakers.elf`, closes
+each browser's actual WebSocket, and checks rejoining and matching world state.
+Set `BONE_PUBLIC_LIBRARY=1` to load the published BoneShakers library entry
+instead of uploading the local ROM.
 
 ## Credits and license
 

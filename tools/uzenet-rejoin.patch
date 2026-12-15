@@ -432,3 +432,251 @@
  $(TARGET): ../custom-firmware/server/un_room.inc ../custom-firmware/server/un_room_arena.inc ../custom-firmware/include/un_jnb_arena.h
  $(TARGET): uzenet_compact_protocol.h $(IDENTITY)
  $(TARGET): boot_service.inc boot_install.inc boot_request.inc boot_stream.c boot_stream.h
+--- a/uzenet-browser/bridge.py
++++ b/uzenet-browser/bridge.py
+@@ -2,7 +2,8 @@
+ 
+ No arbitrary destinations, filesystem access, or private keys cross WebSocket.
+ One browser connection/account, eight total; ephemeral credentials live only
+-for the session and are removed on disconnect or service restart.
++for the session, with an explicit 60-second reconnect lease for opted-in
++packet clients; service restart still revokes temporary credentials.
+ """
+ import asyncio
+ import ctypes as C
+@@ -103,6 +104,9 @@
+ LOBBY_LIMIT = 32  # Web UzeSpy chat tabs; separate from the eight gameplay seats.
+ 
+ 
++from browser_rejoin import BrowserRejoin
++
++
+ class Bridge:
+     def __init__(self, app, lib, origin, room_host="127.0.0.1", room_port=34567, ca="/etc/uzenet/runtime/runtime-ca.crt"):
+         self.app, self.lib, self.origin = app, lib, origin
+@@ -111,9 +115,15 @@
+         self.lobby = set()
+         self.guests = Guests(app.store)
+         self.pending = 0
++        self.rejoins = BrowserRejoin(self.rejoin_cleanup)
+         with app.store.connect() as db:
+             db.execute("CREATE TABLE IF NOT EXISTS browser_devices (device_id INTEGER PRIMARY KEY REFERENCES device_codes(id) ON DELETE CASCADE)")
+             db.execute("DELETE FROM device_codes WHERE id IN (SELECT device_id FROM browser_devices)")
++
++    def rejoin_cleanup(self, record):
++        with self.app.store.connect() as db:
++            db.execute("DELETE FROM device_codes WHERE id=?", (record['device'],))
++        if record['guest']: self.guests.close(record['uid'])
+ 
+     def authenticate(self, cookie, csrf, radio=False, unos=False, lobby=False, uzeweb=False, lichess=False):
+         session, user = self.app._require_active_user({"HTTP_COOKIE": cookie, "HTTP_X_CSRF_TOKEN": csrf}, csrf=True)
+@@ -149,6 +159,7 @@
+         guest = False
+         lobby = False
+         reserved = False
++        rejoin = None
+         try:
+             if path != "/browser/ws" or ws.request_headers.get("Origin") != self.origin:
+                 await ws.close(1008, "Use the UzeNet website"); return
+@@ -172,12 +183,29 @@
+             if guest and lobby:
+                 await ws.close(1008,"Sign in to use the UzeSpy lobby");return
+             audit.bind(guest=guest)
+-            if guest:
++            # Only explicit packet clients retain credentials across a close.
++            rejoin_opt = protocol == 'packets-v1' and data.get('rejoin') is True
++            prior = None
++            if rejoin_opt and guest:
++                prior = self.rejoins.lookup(data.get('resume_token', ''), True)
++                if prior:
++                    current = self.app.store.browser_guest_settings()
++                    if not current['browser_guests'] or current != prior['session']['guest_settings']:
++                        raise GuestError('Guest settings changed; reconnect as a new guest')
++            if prior:
++                session = prior['session'];user = self.app.store.get_user(prior['uid'])
++                if not user or user['status'] != 'active' or time.time() >= session['exp']:
++                    raise GuestError('Browser reconnect expired')
++                if not {'room.use', 'gameplay.use'}.issubset(user['permissions']):
++                    raise GuestError('Gameplay permission required')
++            elif guest:
+                 # Caddy appends the real peer to X-Forwarded-For. Only loopback can reach this service.
+                 session, user = self.guests.create(peer, lichess=protocol == "lichess-v1")
+                 uid = int(session["uid"])
+             else:
+                 session, user = self.authenticate(ws.request_headers.get("Cookie", ""), str(data.get("csrf", "")), protocol == "radio-v1", protocol == "unos-v1", lobby, uzeweb=protocol == "uzeweb-v1", lichess=protocol == "lichess-v1")
++            if rejoin_opt and not guest:
++                prior = self.rejoins.lookup(data.get('resume_token', ''), False, int(session['uid']))
+             candidate = int(session["uid"])
+             audit.bind(user_id=candidate,guest_name=user['display_name'] if guest else None)
+             audit.emit('browser.authenticated')
+@@ -191,11 +219,20 @@
+                 await ws.close(1008, "Try again later"); return
+             uid = candidate
+             seats.add(uid)
+-            # Generation is slow; it must not stall other players' network ticks.
+-            blob = await asyncio.to_thread(generate_esp_certificate, valid_days=1, common_name="UzeNet Browser")
+-            meta = await asyncio.to_thread(esp_certificate_metadata, blob)
+-            device = self.credential(uid, meta)
+-            audit.bind(device_id=device,certificate_sha256=bytes(meta['public_key_sha256']).hex())
++            if prior:
++                self.rejoins.claim(prior);rejoin = prior
++                blob, device = prior['blob'], prior['device']
++                with self.app.store.connect() as db:
++                    valid = db.execute("SELECT 1 FROM device_codes WHERE id=? AND revoked_at IS NULL", (device,)).fetchone()
++                if not valid: raise GuestError('Browser device access was revoked')
++                audit.bind(device_id=device)
++            else:
++                # Generation is slow; it must not stall other players' network ticks.
++                blob = await asyncio.to_thread(generate_esp_certificate, valid_days=1, common_name="UzeNet Browser")
++                meta = await asyncio.to_thread(esp_certificate_metadata, blob)
++                device = self.credential(uid, meta)
++                audit.bind(device_id=device,certificate_sha256=bytes(meta['public_key_sha256']).hex())
++                if rejoin_opt: rejoin = self.rejoins.remember(uid, device, session, guest, blob)
+             audit.emit('browser.credential_bound')
+             endpoint = Endpoint(self.lib) if protocol == "uart-v4" else None
+             with tempfile.TemporaryDirectory(prefix="uzenet-browser-") as tmp:
+@@ -215,7 +252,9 @@
+                 if lobby:
+                     await self.run_uzespy(ws, reader, writer, session, user, uid, device)
+                     return
+-                await ws.send(json.dumps({"status":"connected", "transport":"relay", "protocol":protocol, "reset":protocol == "packets-v1", "player":user["display_name"]}))
++                info = {"status":"connected", "transport":"relay", "protocol":protocol, "reset":protocol == "packets-v1", "player":user["display_name"]}
++                if rejoin: info['rejoin_token'] = rejoin['token']
++                await ws.send(json.dumps(info))
+                 if getattr(ws, "native", False):
+                     from native_control import run_native
+                     await run_native(self, ws, reader, writer, session, uid, device)
+@@ -251,10 +290,12 @@
+                     writer.close()
+                 if udp: udp.close()
+                 if endpoint: endpoint.close()
+-                if device:
++                if rejoin:
++                    self.rejoins.release(rejoin)
++                elif device:
+                     with self.app.store.connect() as db: db.execute("DELETE FROM device_codes WHERE id=?", (device,))
+                 if uid: (self.lobby if lobby else self.active).discard(uid)
+-                if guest and uid: self.guests.close(uid)
++                if guest and uid and not rejoin: self.guests.close(uid)
+                 if reserved: self.pending -= 1
+             finally:
+                 audit.emit('browser.disconnected',status=ws.close_code or 0,
+--- /dev/null
++++ b/uzenet-browser/browser_rejoin.py
+@@ -0,0 +1,64 @@
++"""Bounded, short-lived browser credential leases for explicit reconnect clients.
++
++Tokens travel only over the same-origin TLS WebSocket, never in URLs or logs.
++Private certificate bytes stay server-side. Existing clients opt out by default.
++"""
++import asyncio
++import secrets
++import time
++
++
++class BrowserRejoin:
++    def __init__(self, cleanup, clock=time.monotonic, seconds=60, limit=64):
++        self.records = {}
++        self.cleanup, self.clock, self.seconds, self.limit = cleanup, clock, seconds, limit
++
++    def expire(self, token, deadline=None):
++        record = self.records.get(token)
++        if not record or record['active'] or (deadline is not None and record['until'] != deadline):
++            return
++        if self.clock() < record['until']:
++            return
++        self.records.pop(token)
++        if record.get('timer'): record['timer'].cancel()
++        self.cleanup(record)
++        record['blob'] = b''
++
++    def lookup(self, token, guest, uid=None):
++        if not isinstance(token, str) or len(token) > 128:
++            return None
++        self.expire(token)
++        record = self.records.get(token)
++        if not record or record['guest'] != guest or (not guest and record['uid'] != uid):
++            return None
++        if record['active']:
++            raise ValueError('Previous browser connection is still active')
++        return record
++
++    def claim(self, record):
++        # Event-loop-only: claim before the next await, preventing duplicate use.
++        if record['active']:
++            raise ValueError('Browser reconnect token is already in use')
++        record['active'] = True
++        if record.get('timer'): record['timer'].cancel()
++
++    def remember(self, uid, device, session, guest, blob):
++        for token in list(self.records): self.expire(token)
++        if len(self.records) >= self.limit:
++            inactive = [(r['until'], t) for t, r in self.records.items() if not r['active']]
++            if not inactive:
++                return None
++            _, token = min(inactive)
++            old = self.records[token];old['until'] = self.clock();self.expire(token)
++        token = secrets.token_urlsafe(32)
++        record = dict(token=token, uid=uid, device=device, session=session, guest=guest,
++                      blob=blob, active=True, until=0, timer=None)
++        self.records[token] = record
++        return record
++
++    def release(self, record):
++        record['active'] = False
++        record['until'] = self.clock() + self.seconds
++        if record.get('timer'): record['timer'].cancel()
++        record['timer'] = asyncio.get_running_loop().call_later(
++            self.seconds, self.expire, record['token'], record['until'])
+--- a/uzenet-site/try/uzenet-options-20261214.js
++++ b/uzenet-site/try/uzenet-options-20261214.js
+@@ -5,6 +5,8 @@
+   fetch('/api/config', {cache:'no-store'}).then(r=>r.json()).then(c=>{guest.hidden=!c.browser_guests;}).catch(()=>{});
+   const status = document.getElementById('networkStatus');
+   let socket = null, pending = [], connected = false;
++  let boneRejoin = false, savedRejoin = null;
++  try { savedRejoin = JSON.parse(sessionStorage.getItem('uzenet-boneshakers-rejoin') || 'null'); } catch (_) {}
+   let radioRetryTimer = null, radioRetries = 0, lastGuest = false;
+   let localFirmware = false;
+   let radio = false, stud = false, farkle = false, holdem = false, connectFour = false, reversi = false, fujinet = false, lichess = false;
+@@ -195,6 +197,7 @@
+       if (radio && !Module._web_uart_radio) throw new Error('Reload this page to update Radio support.');
+       if (Module._web_uart_radio) Module._web_uart_radio(radio ? 1 : 0);
+       ws.onopen = () => ws.send(JSON.stringify({...asGuest ? {guest:true} : {csrf: user.csrf_token},
++        ...(boneRejoin ? {rejoin:true, resume_token:savedRejoin?.guest === asGuest ? savedRejoin.token : ''} : {}),
+         protocol: radio ? (lichess ? 'lichess-v1' : fujinet ? 'fujinet-v1' : reversi ? 'reversi-v1' : connectFour ? 'connect-four-v1' : holdem ? 'holdem-v1' : farkle ? 'farkle-v1' : stud ? 'stud-v1' : 'radio-v1') : localFirmware ? 'packets-v1' : 'uart-v4'}));
+       ws.onmessage = event => {
+         if (socket !== ws) return;
+@@ -206,6 +209,10 @@
+             return;
+           }
+           if (info.status === 'connected') {
++            if (boneRejoin && info.rejoin_token) {
++              savedRejoin = {guest:asGuest, token:info.rejoin_token};
++              try { sessionStorage.setItem('uzenet-boneshakers-rejoin', JSON.stringify(savedRejoin)); } catch (_) {}
++            }
+             Module.uzenetPlayerName = String(info.player || '');
+             if (info.protocol !== (radio ? (lichess ? 'lichess-v1' : fujinet ? 'fujinet-v1' : reversi ? 'reversi-v1' : connectFour ? 'connect-four-v1' : holdem ? 'holdem-v1' : farkle ? 'farkle-v1' : stud ? 'stud-v1' : 'radio-v1') : localFirmware ? 'packets-v1' : 'uart-v4')) { disconnect('Browser update required. Reload this page.'); return; }
+             canReset = info.reset === true;
+@@ -260,6 +267,7 @@
+   button.addEventListener('click', () => connectOnline());
+   guest.addEventListener('click', () => connectOnline(true));
+   document.addEventListener('uzenet-rom-change', event => {
++    boneRejoin = event?.detail?.roomRomId === 'BONESHK1';
+     disconnect('ROM changed. Connect online or as a guest.');
+     gauntlet = event?.detail?.roomRomId === 'GAUNTLET';
+     stud = event?.detail?.roomRomId === 'FN5STUD1';
+@@ -272,11 +280,13 @@
+     radio = lichess || stud || farkle || holdem || connectFour || reversi || fujinet || event?.detail?.roomRomId === 'UZRADIO1';
+   });
+   document.getElementById('rom').addEventListener('change', async event => {
++    boneRejoin = false;
+     disconnect('ROM changed. Connect online or as a guest.'); gauntlet = false; radio = false; stud = false; farkle = false; holdem = false; connectFour = false; reversi = false; fujinet = false; lichess = false;
+     const file = event.target.files[0];
+     if(file){
+       const bytes = new Uint8Array(await file.slice(0,65536).arrayBuffer());
+       const identity = new TextDecoder('latin1').decode(bytes);
++      boneRejoin = identity.includes('UZROMID1BONESHK1');
+       gauntlet = identity.includes('UZROMID1GAUNTLET') || identity.slice(14,46).split('\0')[0] === 'Gauntlet';
+       stud = identity.includes('UZROMID1FN5STUD1');
+       fujinet = ['FUJITZEE','FNBATTLE','FNCHECK1','FNBACKGM','FNCHNCK1'].some(id => identity.includes('UZROMID1'+id));
