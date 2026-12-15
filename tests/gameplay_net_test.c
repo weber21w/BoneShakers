@@ -9,7 +9,7 @@
 #undef main
 
 u8 sBuffer[DISPLAY_BUFFER_SIZE];
-static u8 raw_pad, mock_status, mock_slot, mock_mask, mock_wait, mock_joining;
+static u8 raw_pad, mock_status, mock_slot, mock_mask, mock_wait, mock_joining, mock_host;
 static u16 confirmed[NUM_PLAYERS], sampled;
 static unsigned starts, stops, exchanges, serial_starts, serial_exchanges;
 u16 ReadJoypad(u8 port){(void)port;return raw_pad;}
@@ -24,6 +24,7 @@ bool BoneNet_Joining(void){return mock_joining;}
 void BoneNet_Queue(uint16_t input){sampled=input;}
 uint8_t BoneNet_Status(void){return mock_status;}
 uint8_t BoneNet_LocalPlayer(void){return mock_slot;}
+uint8_t BoneNet_HostPlayer(void){return mock_host;}
 uint8_t BoneNet_HumanMask(void){return mock_mask;}
 uint8_t BoneNet_Error(void){return 0;}
 bool BoneNet_Exchange(uint16_t value,uint16_t out[4]){
@@ -50,7 +51,7 @@ bool SerialLink_AbortComplete(void){return false;}
 uint8_t SerialLink_GetApproxPingFrames(void){return 0;}
 
 static void reset(void){
-    raw_pad=0;mock_slot=0;mock_mask=3;mock_status=BONE_NET_OFF;mock_wait=mock_joining=0;
+    raw_pad=0;mock_slot=0;mock_mask=3;mock_status=BONE_NET_OFF;mock_wait=mock_joining=mock_host=0;
     memset(confirmed,0,sizeof confirmed);sampled=0;
     BoneShakersInit();
 }
@@ -189,13 +190,7 @@ static void test_pause_quit_error(void){
     press(INPUT_START);assert(pauseMenuActive && sampled==0);
     press(INPUT_A);assert(!pauseMenuActive && !(sampled&INPUT_A));
     press(INPUT_START);press(INPUT_DOWN);press(INPUT_A);
-    assert(linkQuitRequested && (sampled&0x0100u));
-    /* A frame sampled before QUIT can arrive first. Keep the request latched
-     * until a later confirmed grant actually contains the quit marker. */
-    mock_wait=0;memset(confirmed,0,sizeof confirmed);tick(0);
-    assert(gameState==GAMESTATE_PLAY && linkQuitRequested && (sampled&0x0100u));
-    mock_wait=0;confirmed[2]=0x100u;tick(0);
-    assert(gameState==GAMESTATE_TITLE && !onlineMode && !linkMode);
+    assert(gameState==GAMESTATE_TITLE && !onlineMode && !linkMode && !linkQuitRequested);
     start_race(4,1,true,0);confirmed[3]=0x100u;tick(0);
     assert(gameState==GAMESTATE_TITLE && !onlineMode);
     start_race(3,1,false,0);mock_status=BONE_NET_ERROR;tick(0);
@@ -219,6 +214,22 @@ static void test_bot_handoff(void){
     u16 clock=raceTimer;confirmed[2]=INPUT_B;tick(0);
     assert(raceTimer==clock+1 && players[2].acceleration&DRIVE_INPUT_THROTTLE);
 }
+static void test_departure_and_return(void){
+    start_race(4,1,false,0);
+    for(unsigned f=0;f<40;f++){pads(f,4);tick(0);}
+    mock_mask=6;mock_host=1;
+    s16 x0=players[0].x,z0=players[0].z,x3=players[3].x,z3=players[3].z;
+    for(unsigned f=0;f<50;f++){pads(f,4);confirmed[0]=confirmed[3]=0;tick(0);}
+    assert(!BoneShakersRacerIsHuman(0) && !BoneShakersRacerIsHuman(3));
+    assert((players[0].x!=x0 || players[0].z!=z0) && (players[3].x!=x3 || players[3].z!=z3));
+    World before,after;snapshot(&before);u16 clock=raceTimer;
+    mock_mask=7;mock_slot=0;BoneNet_StateRestored();snapshot(&after);
+    assert(!memcmp(&before,&after,sizeof before) && raceTimer==clock && localPlayerId==0);
+    /* A reset original host returning while another console hosts never
+     * opens course selection or replaces the current race with a new one. */
+    gameState=GAMESTATE_ONLINE_CONNECT;linkPhase=LINK_PHASE_SEARCH;mock_wait=1;
+    tick(0);assert(gameState==GAMESTATE_ONLINE_CONNECT && !trackSelectLinkHost);
+}
 static void write_frame(const char *directory,const char *name){
     char path[1024];snprintf(path,sizeof path,"%s/%s.pgm",directory,name);
     FILE *f=fopen(path,"wb");assert(f);fprintf(f,"P5\n128 64\n255\n");
@@ -239,7 +250,7 @@ static void capture_menus(const char *directory){
     BoneShakersRenderTrackSelect();write_frame(directory,"host-arena");
 }
 int main(int argc,char **argv){
-    test_menu_and_setup();test_peer_determinism();test_humans_and_finish();test_pause_quit_error();test_bot_handoff();
+    test_menu_and_setup();test_peer_determinism();test_humans_and_finish();test_pause_quit_error();test_bot_handoff();test_departure_and_return();
     if(argc==2)capture_menus(argv[1]);
     puts("PASS actual game: online setup, all 8 race tracks/arenas, deterministic physics across WAIT fields, frozen bot handoff, human controls/weapons/finish, pause/quit/error, cable roster");
     return 0;

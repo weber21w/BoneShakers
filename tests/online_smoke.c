@@ -1,7 +1,11 @@
 /* Actual BoneShakers AVR + CUzeBox UART/ESP adapter + real local TLS/UDP Room.
  * Reuse only the offline fixture's peripheral stubs and observation helpers. */
 static unsigned online_mask(void);
+static unsigned online_host(void);
+static unsigned online_epoch(void);
 #define BONE_JOIN_MASK online_mask
+#define BONE_JOIN_HOST online_host
+#define BONE_JOIN_EPOCH online_epoch
 #define main offline_fixture_main
 #define cu_esp_txl unused_txl
 #define cu_esp_process_ipd unused_ipd
@@ -22,6 +26,8 @@ sint32 cu_esp_process_ipd(void);
 sint32 cu_esp_net_send(uint32,sint8*,sint32,sint32);
 #include "cu_esp_uzenet.c"
 static unsigned online_mask(void){return un_client.lobby.active;}
+static unsigned online_host(void){return 1u<<un_client.lobby.host;}
+static unsigned online_epoch(void){return un_client.lobby.epoch;}
 static SSL_CTX *tls_ctx;
 static SSL *tls;
 void cu_esp_txl(const char *p,auint n){
@@ -56,7 +62,7 @@ int main(int argc,char **argv){
  headless_esp.user_input_mode=ESP_USER_MODE_UNVARNISHED;headless_esp.link_state[0]=CU_ESP_LS_OPEN;
  cu_avr_autofuse(FALSE);cu_ctr_reset();cu_avr_reset();headless_esp.reset_pin=1;cu_uzenet_reset();
  cu_avr_set_execution_hook(invariant_hook);
- unsigned rows,cyc,last=255,bad=0,play_at=0,pace_clock=0,epoch_seen=0,restore_seen=0;int course=0,play=0,online=0;
+ unsigned rows,cyc,last=255,bad=0,play_at=0,pace_clock=0,epoch_seen=0,restore_seen=0,leave_at=0;int course=0,play=0,online=0;
  struct timespec deadline;clock_gettime(CLOCK_MONOTONIC,&deadline);
  for(unsigned f=0;f<7000;f++){
   cu_state_cpu_t*c=cu_avr_get_state();unsigned st=word(c,BONE_STATE_ADDR);auint buttons=0;
@@ -66,10 +72,14 @@ int main(int argc,char **argv){
   if((f>=114&&f<120)||(f>=confirm&&f<confirm+6))buttons=CU_CTR_SNES_M_A;
   if(st==3&&f>170){course=1;buttons=f%18<6?CU_CTR_SNES_M_A:0;}
   if(st==7){if(!play || epoch_seen!=un_client.lobby.epoch || restore_seen!=joins_observed){play_at=f;pace_clock=word(c,BONE_RACE_ADDR);epoch_seen=un_client.lobby.epoch;restore_seen=joins_observed;}play=1;buttons=CU_CTR_SNES_M_B|((f&64)?CU_CTR_SNES_M_LEFT:CU_CTR_SNES_M_RIGHT);}
+  const char *control=getenv("BONE_CONTROL_FILE");
+  if(control && !leave_at){FILE *file=fopen(control,"r");if(file){leave_at=f;fclose(file);}}
+  if(leave_at){unsigned elapsed=f-leave_at;buttons=elapsed<6?CU_CTR_SNES_M_START:elapsed>=12&&elapsed<18?CU_CTR_SNES_M_DOWN:elapsed>=24?CU_CTR_SNES_M_A:0;}
   cu_ctr_setsnes(0,buttons);run_frame(&rows,&cyc);cu_uzenet_tick(cu_avr_getcycle());
   c=cu_avr_get_state();st=word(c,BONE_STATE_ADDR);if(c->sram[BONE_ONLINE_ADDR])online=1;
   if(st!=last){printf("%s field=%u state=%u online=%u frame=%u race=%u endpoint=%u error=%u\n",argv[2],f,st,c->sram[BONE_ONLINE_ADDR],word(c,BONE_FRAME_ADDR),word(c,BONE_RACE_ADDR),un_client.state,un_client.error);fflush(stdout);last=st;}
   if(f>60&&(rows!=262||cyc!=476840)){bad++;fprintf(stderr,"%s bad timing field=%u rows=%u cycles=%u pc=%x state=%u race=%u\n",argv[2],f,rows,cyc,c->pc,st,word(c,BONE_RACE_ADDR));}
+  if(leave_at && st==0){printf("%s LEFT voluntarily bad_r1=%u bad_video=%u\n",argv[2],hook_bad_r1,bad);return bad||hook_bad_r1;}
   if(st==15 || (play&&st!=7)){fprintf(stderr,"Unexpected game exit %u\n",st);return 5;}
   if(canonical_ready){
    printf("%s human top speeds:",argv[2]);

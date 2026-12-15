@@ -29,7 +29,7 @@ typedef struct __attribute__((__may_alias__)) {
     UnMinimal serial;
     uint8_t request[25];
     uint16_t sent_at,waiting_since,join_offset;
-    uint8_t status,local,mask,op,sampled,ready,error,running,joining;
+    uint8_t status,local,host,mask,op,sampled,ready,error,running,joining;
 } BonePeer;
 typedef char bone_peer_fits_workspace[sizeof(BonePeer)<=NETWORK_WORKSPACE_SIZE?1:-1];
 #define net (*(BonePeer *)(void *)Network_workspace.bytes)
@@ -86,7 +86,7 @@ void BoneNet_Start(void){
     um_reconnect(&net.serial,now(),7,2);
     memcpy(net.request+3,"BONESHK1",8);
     uint32_t compat=BONE_NET_COMPAT;memcpy(net.request+11,&compat,4);
-    memset(net.request+15,0,4);net.request[19]=1;net.request[20]=4;
+    memcpy(net.request+15,"RJ01",4);net.request[19]=1;net.request[20]=4;
     /* Four-seat drop-in, two-byte input, deferred replies, no prediction.
      * Start alone; absent seats are controlled by the local deterministic AI. */
     net.request[21]=0x12u|UM_DEFER;net.request[22]=net.request[23]=0;
@@ -114,11 +114,14 @@ static void accept(uint8_t n){
     if(n<3 || (v[2]&(UM_ERROR|UM_REPAIR))){
         fail((n>3 && (v[2]&UM_ERROR))?BONE_NET_ERR_BACKEND:BONE_NET_ERR_PROTOCOL);return;
     }
-    if(v[2]==UM_JOINING && net.op==UM_EXCHANGE){
-        if(n!=5 || (v[3]!=1 && v[3]!=2) || !(v[4]&1u) ||
-           (v[4]&0xf0u) || !(v[4]&(1u<<net.local)) || (v[4]&net.mask)!=net.mask){
+    if(v[2]==UM_JOINING && (net.op==UM_EXCHANGE || net.op==UM_JOIN)){
+        uint8_t host=n==6?v[5]:0;
+        if(n!=6 || (v[3]!=1 && v[3]!=2) || !host || (host&(host-1u)) ||
+           (v[4]&0xf0u) || !(v[4]&(1u<<net.local)) || !(host&v[4]) ||
+           ((v[3]==1)!=(host==(1u<<net.local)))){
             fail(BONE_NET_ERR_PROTOCOL);return;
         }
+        net.host=0;while((1u<<net.host)!=host)net.host++;
         net.joining=v[3];net.mask=v[4];net.join_offset=0;
         net.sampled=net.ready=0;net.waiting_since=now();return;
     }
@@ -127,13 +130,15 @@ static void accept(uint8_t n){
     }
     if(!(v[2]&UM_OK))return; /* New tag, same latched sample on WAIT. */
     if(net.op==UM_START || net.op==UM_POLL){
-        if(n!=10){fail(BONE_NET_ERR_PROTOCOL);return;}
-        uint8_t all=v[4],local=v[3];
-        if(!local || (local&(local-1u)) || !(local&all) || !(all&1u) || all>15 || v[5]!=2){
+        if(n!=11){fail(BONE_NET_ERR_PROTOCOL);return;}
+        uint8_t all=v[4],local=v[3],host=v[10];
+        if(!local || (local&(local-1u)) || !(local&all) || !host ||
+           (host&(host-1u)) || !(host&all) || all>15 || v[5]!=2){
             fail(BONE_NET_ERR_PROTOCOL);return;
         }
         net.mask=all;net.local=0;
         while((uint8_t)(1u<<net.local)!=local)net.local++;
+        net.host=0;while((uint8_t)(1u<<net.host)!=host)net.host++;
         net.status=BONE_NET_MATCHED;
     }else if(net.op==UM_EXCHANGE){
         if(n!=11u){fail(BONE_NET_ERR_PROTOCOL);return;}
@@ -222,5 +227,6 @@ void BoneNet_Queue(uint16_t value){
 bool BoneNet_Joining(void){return net.joining!=0;}
 uint8_t BoneNet_Status(void){return net.status;}
 uint8_t BoneNet_LocalPlayer(void){return net.local;}
+uint8_t BoneNet_HostPlayer(void){return net.host;}
 uint8_t BoneNet_HumanMask(void){return net.mask;}
 uint8_t BoneNet_Error(void){return net.error;}

@@ -145,6 +145,7 @@ static int open_cable(const char *role,unsigned port){
 static unsigned profile_mode=0;
 static unsigned hook_ticks=0,hook_displays=0,hook_bad_r1=0;
 static unsigned canonical_ready=0,joins_observed=0;
+static unsigned checkpoint_frame=65535;
 static uint32_t canonical_hash=0;
 static uint16_t word(cu_state_cpu_t*c,unsigned a);
 static uint32_t hash(uint32_t v,const uint8_t*p,unsigned n);
@@ -169,13 +170,20 @@ static boole invariant_hook(auint pc){
  if(pc==BONE_RESTORED_PC){joins_observed++;
   cu_state_cpu_t*c=cu_avr_get_state();
   printf("%s JOIN frame=%u race=%u mask=%u hash=%08x\n",instance_role,
-         word(c,BONE_FRAME_ADDR),word(c,BONE_RACE_ADDR),BONE_JOIN_MASK(),physical_hash(c));fflush(stdout);
+         word(c,BONE_FRAME_ADDR),word(c,BONE_RACE_ADDR),BONE_JOIN_MASK(),physical_hash(c));
+  printf("%s AUTH host=%u epoch=%u\n",instance_role,BONE_JOIN_HOST(),BONE_JOIN_EPOCH());fflush(stdout);
  }
 #endif
  if(pc==BONE_TICK_PC || pc==BONE_DISPLAY_PC){
   if(pc==BONE_TICK_PC){
    hook_ticks++;
    cu_state_cpu_t*c=cu_avr_get_state();
+#ifdef BONE_RESTORED_PC
+   unsigned current=word(c,BONE_FRAME_ADDR);
+   if(current && !(current&63u) && current!=checkpoint_frame){
+    checkpoint_frame=current;printf("%s CHECK frame=%u mask=%u host=%u hash=%08x\n",instance_role,current,BONE_JOIN_MASK(),BONE_JOIN_HOST(),physical_hash(c));fflush(stdout);
+   }
+#endif
    if(!canonical_ready && word(c,profile_mode?BONE_RACE_ADDR:BONE_FRAME_ADDR)==BONE_TARGET_FRAME){
     canonical_hash=physical_hash(c);canonical_ready=1;
    }

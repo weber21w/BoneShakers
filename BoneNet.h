@@ -14,6 +14,7 @@ void BoneNet_Stop(void);
 void BoneNet_Service(void);
 uint8_t BoneNet_Status(void);
 uint8_t BoneNet_LocalPlayer(void);
+uint8_t BoneNet_HostPlayer(void);
 uint8_t BoneNet_HumanMask(void);
 uint8_t BoneNet_Error(void);
 

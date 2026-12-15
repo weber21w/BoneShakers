@@ -24,7 +24,8 @@ and appended data; no separate runtime files are needed.
 
 QUICK RACE and GRAND PRIX pause while the race menu is open. Multiplayer keeps
 running with neutral input for the local car. Confirming QUIT RACE ends the
-whole linked match; closing the menu with A does not also fire a weapon.
+cable match. Online QUIT RACE leaves your seat to a bot while the other players
+continue. Closing the menu with A does not also fire a weapon.
 
 ### Races and Grand Prix
 
@@ -96,14 +97,30 @@ continues the same race or battle. No player-count selection is needed.
 
 Every online player must use the same ROM build. Player 1 chooses the course
 and race/battle mode; other players wait for that selection or join the ongoing
-match. B cancels setup. Seats remain assigned for the session: a human
-disconnect still ends the match; automatic replacement after disconnect,
-reconnection, and host migration are not implemented.
+match. B cancels setup. If a player disconnects, the survivors briefly resync
+and a bot takes over that same car. Silence is detected after about three
+seconds. The Room reserves the original seat for that device for 60 seconds;
+choose ONLINE GAME again with the same device certificate to reclaim it. The
+car keeps driving under AI during the absence, so its position and progress
+will have advanced when the player returns. After the reservation expires,
+the seat becomes available to anyone.
+
+If the host leaves during ordinary play, the lowest remaining human slot
+becomes host and the race continues. The last human leaving ends the match:
+there is then no console left to simulate the world. Losing the host partway
+through a frozen state upload also ends the match if no complete authoritative
+world is guaranteed; partially restored worlds never resume.
 
 Online play requires an already-provisioned ESP8266 and an authenticated Room
 connection. Both the Room and UART-v4 firmware (or CUzeBox endpoint) must support
-the four-seat drop-in extension, profile 9 with two-byte inputs. Installing the
-ROM alone does not update firmware or a published web emulator. The game uses
+the reconnect-capable four-seat drop-in extension, profile 9 with two-byte
+inputs and the explicit `RJ01` room key. The matching runtime changes are in
+[`tools/uzenet-rejoin.patch`](tools/uzenet-rejoin.patch); apply from a UzeNet
+source root with `git apply --ignore-whitespace /path/to/uzenet-rejoin.patch`, rebuild Room and the
+ESP firmware/web emulator, and refresh CUzeBox's pinned portable core with
+`custom-firmware/tools/sync_emulator.py`. Other games retain their existing
+protocol behavior. The ROM rejects an older endpoint rather than using an
+ambiguous roster. Installing the ROM alone does not update these runtimes. The game uses
 57600 baud, PA7 wired to ESP GPIO0 for flow control, and PD3 reset. Cable play uses 9600
 baud and holds the ESP in reset. A gameplay connection loss produces LINK LOST
 after approximately six seconds of waiting for confirmed inputs.
@@ -188,7 +205,7 @@ The transport suite tests all player counts/slots, escaping, WAIT, dropped
 replies/retries, solo play, frozen state upload/download/commit, quit,
 cancellation/rejoin, malformed packets, timeout, and clock wrap. Gameplay tests
 run the actual state machine and compare canonical physics across all
-tracks/arenas, player viewpoints, and different waits, including bot handoff,
+tracks/arenas, player viewpoints, and different waits, including bot handoff, AI takeover after departure, returning host setup,
 controls, weapons, finishing, pause, quit, and errors. Optional menu captures
 require Python Pillow.
 
@@ -199,6 +216,11 @@ python3 tests/emulator_smoke.py --emulator-root /path/to/cuzebox --pair
 python3 tests/test_online_pair.py --emulator-root /path/to/cuzebox \
   --uzenet-root /path/to/uzenet-master --players 4 --join-interval 12
 python3 tests/emulator_smoke.py --emulator-root /path/to/cuzebox --profile
+python3 tests/test_room_rejoin.py --uzenet-root /path/to/uzenet-master
+python3 tests/test_online_rejoin.py --emulator-root /path/to/cuzebox \
+  --uzenet-root /path/to/uzenet-master
+python3 tests/test_online_rejoin.py --emulator-root /path/to/cuzebox \
+  --uzenet-root /path/to/uzenet-master --solo-takeover
 ```
 
 Online tests accept 2/3/4 players, require OpenSSL development tools and local
@@ -212,6 +234,15 @@ during the race, compares state at every handoff, and checks all four consoles
 at simulation tick 1,024. The shorter simultaneous test checks tick 200. Both
 require distinct human slots, acceleration, matching physics, and clean
 video/zero-register checks. Cable peers matched at tick 1,000.
+
+The reconnect test kills a guest, verifies continued bot-filled play, leaves
+through the host's actual menu, elects another host, and starts fresh emulator
+processes using the two original device certificates. Both reclaim their
+original slots and match the survivors at tick 1,024. The two-console variant
+checks a lone human with three bots, then rejoining at tick 512. Sanitized Room
+tests check key rotation, stale CLOSE/UDP rejection, reservation expiry,
+transfer restart, host election, and safe terminal cases. The unchanged
+four-seat profile also passes its existing loss/duplicate-packet test.
 
 Local native CUzeBox measurements improved online racing from about 6.3 to
 14.4 simulation ticks per second, close to offline racing at 14.5. The renderer

@@ -4875,7 +4875,7 @@ void BoneShakersTick(void)
 			if (BoneNet_Status() == BONE_NET_MATCHED)
 			{
 				localPlayerId = BoneNet_LocalPlayer();
-				if (linkPhase == LINK_PHASE_SEARCH && localPlayerId == 0)
+				if (linkPhase == LINK_PHASE_SEARCH && localPlayerId == BoneNet_HostPlayer())
 				{
 					trackSelectLinkHost = true;
 					uiPreviousInput = BoneShakersGetInput();
@@ -4884,9 +4884,9 @@ void BoneShakersTick(void)
 				}
 				/* The first confirmed exchange distributes the host's selection.
 				 * Gameplay starts at the next grant after every peer's preview. */
-				if (BoneNet_Exchange(localPlayerId == 0 ? linkSeed : 0, setup))
+				if (BoneNet_Exchange(localPlayerId == BoneNet_HostPlayer() ? linkSeed : 0, setup))
 				{
-					linkSeed = setup[0];
+					linkSeed = setup[BoneNet_HostPlayer()];
 					battleMode = (linkSeed & LINK_BATTLE_MASK) != 0;
 					if (battleMode)
 					{
@@ -5094,6 +5094,14 @@ void BoneShakersTick(void)
 					if (pauseMenuSelection == 0)
 					{
 						pauseMenuActive = false;
+					}
+					else if (onlineMode)
+					{
+						BoneShakersStopLink();
+						gameState = GAMESTATE_TITLE;
+						gameTimer = 0;
+						uiPreviousInput = input;
+						return;
 					}
 					else if (linkMode)
 					{
