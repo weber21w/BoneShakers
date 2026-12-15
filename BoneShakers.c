@@ -241,7 +241,8 @@ static const char titleBattleStr[] PROGMEM = "BATTLE";
 static const char titleLinkStr[] PROGMEM = "MULTIPLAYER";
 static const char linkGameStr[] PROGMEM = "LINK GAME";
 static const char onlineGameStr[] PROGMEM = "ONLINE GAME";
-static const char onlinePlayersStr[] PROGMEM = "PLAYERS";
+static const char botsFillStr[] PROGMEM = "BOTS FILL OPEN SEATS";
+static const char joiningStr[] PROGMEM = "JOINING / SYNCING";
 static const char connectingStr[] PROGMEM = "CONNECTING / MATCHING";
 static const char waitingHostStr[] PROGMEM = "WAITING FOR HOST";
 static const char playerLabelStr[] PROGMEM = "PLAYER";
@@ -3991,17 +3992,13 @@ static void BoneShakersRenderMultiplayer(void)
 	u8 row;
 	Vm22FillScreen(1);
 	DrawString(titleLinkStr, 42, 5);
-	for (row = 0; row < 4; row++)
+	for (row = 0; row < 2; row++)
 	{
-		u8 y = (u8)(20 + row * 10);
+		u8 y = (u8)(22 + row * 12);
 		if (row == multiplayerSelection) BoneShakersDrawMiniSkull(6, y);
 		DrawString(row == 0 ? linkGameStr : onlineGameStr, 18, y);
-		if (row != 0)
-		{
-			BoneShakersDrawCharAt((char)('1' + row), 70, y);
-			DrawString(onlinePlayersStr, 78, y);
-		}
 	}
+	DrawString(botsFillStr, 26, 46);
 	DrawString(startCancelStr, 36, 58);
 }
 
@@ -4013,10 +4010,10 @@ static void BoneShakersRenderOnlineConnect(void)
 	{
 		DrawString(playerLabelStr, 44, 24);
 		BoneShakersDrawCharAt((char)('1' + localPlayerId), 74, 24);
-		DrawString(waitingHostStr, 32, 38);
+		DrawString(BoneNet_Joining() ? joiningStr : waitingHostStr, 32, 38);
 	}
 	else DrawString(connectingStr, 22, 30);
-	DrawString(startCancelStr, 36, 56);
+	if (!BoneNet_Joining()) DrawString(startCancelStr, 36, 56);
 }
 
 static void BoneShakersRenderTrackSelect(void)
@@ -4724,11 +4721,66 @@ static void BoneShakersTickLinkConnect(void)
 	}
 }
 
+/* Stream canonical game state directly while the Room admission fence is
+ * closed. Presentation/local controller state remains private to each console. */
+typedef struct { void *data; u16 size; } BoneNetRegion;
+#define NET_REGION(name) { &(name), sizeof(name) }
+static const BoneNetRegion boneNetRegions[] PROGMEM = {
+    NET_REGION(gameState), NET_REGION(gameTimer), NET_REGION(battleMode),
+    NET_REGION(activeTrack), NET_REGION(activeMirror), NET_REGION(activeBattleArena),
+    NET_REGION(raceTimer), NET_REGION(finishWaitTimer), NET_REGION(linkFrame),
+    NET_REGION(linkSeed), NET_REGION(linkPhase), NET_REGION(activeDifficulty),
+    NET_REGION(players), NET_REGION(playerPositions), NET_REGION(boneShots),
+    NET_REGION(skullMines), NET_REGION(weaponPickupRespawn), NET_REGION(raceStats),
+    NET_REGION(battleBalloons), NET_REGION(battlePopTimer)
+};
+#undef NET_REGION
+uint16_t BoneNet_StateSize(void)
+{
+    u16 total=0;
+    for (u8 i=0;i<sizeof(boneNetRegions)/sizeof(boneNetRegions[0]);i++)
+        total+=pgm_read_word(&boneNetRegions[i].size);
+    return (total+15U)&~15U;
+}
+uint8_t BoneNet_StateByte(uint16_t offset,bool write,uint8_t value)
+{
+    for (u8 i=0;i<sizeof(boneNetRegions)/sizeof(boneNetRegions[0]);i++)
+    {
+        u16 size=pgm_read_word(&boneNetRegions[i].size);
+        if (offset<size)
+        {
+#ifdef __AVR__
+            u8 *data=(u8 *)(uintptr_t)pgm_read_word(&boneNetRegions[i].data);
+#else
+            u8 *data=boneNetRegions[i].data;
+#endif
+            if(write)data[offset]=value;
+            return data[offset];
+        }
+        offset-=size;
+    }
+    return 0; /* Pad the image to the firmware's fixed 16-byte read size. */
+}
+void BoneNet_StateRestored(void)
+{
+    localPlayerId=BoneNet_LocalPlayer();viewPlayerId=localPlayerId;
+    trackSelectLinkHost=false;grandPrixMode=false;
+    selectedTrack=activeTrack;selectedMirror=activeMirror;
+    selectedBattleArena=activeBattleArena;
+    uiPreviousInput=pausePreviousInput=BoneShakersGetInput();
+    BoneShakersShowMessage(MESSAGE_NONE);
+}
+
 void BoneShakersTick(void)
 {
+    if (onlineMode && BoneNet_Status() == BONE_NET_ERROR)
+        BoneShakersLinkLost();
+    if (onlineMode && BoneNet_Joining())
+    {
+        BoneShakersRenderOnlineConnect();
+        return;
+    }
 	gameTimer++;
-	if (onlineMode && BoneNet_Status() == BONE_NET_ERROR)
-		BoneShakersLinkLost();
 
 	switch (gameState)
 	{
@@ -4788,8 +4840,8 @@ void BoneShakersTick(void)
 			u8 input = BoneShakersGetInput();
 			u8 pressed = (u8)(input & (u8)~uiPreviousInput);
 			uiPreviousInput = input;
-			if (pressed & INPUT_UP) multiplayerSelection = (u8)((multiplayerSelection - 1U) & 3U);
-			else if (pressed & INPUT_DOWN) multiplayerSelection = (u8)((multiplayerSelection + 1U) & 3U);
+			if (pressed & INPUT_UP) multiplayerSelection = (u8)((multiplayerSelection - 1U) & 1U);
+			else if (pressed & INPUT_DOWN) multiplayerSelection = (u8)((multiplayerSelection + 1U) & 1U);
 			if (pressed & INPUT_B) gameState = GAMESTATE_TITLE;
 			else if (pressed & (INPUT_A | INPUT_START))
 			{
@@ -4801,7 +4853,7 @@ void BoneShakersTick(void)
 					trackSelectLinkHost = false;
 					linkPhase = LINK_PHASE_SEARCH;
 					linkSeed = 0;
-					BoneNet_Start((u8)(multiplayerSelection + 1U));
+					BoneNet_Start();
 					gameState = GAMESTATE_ONLINE_CONNECT;
 				}
 				gameTimer = 0;
@@ -5075,10 +5127,11 @@ void BoneShakersTick(void)
 					{
 						BoneShakersRenderTitle();
 					}
-					else
+					else if (!onlineMode)
 					{
 						BoneShakersRender();
 					}
+                    else if (pauseMenuActive) BoneShakersRenderPauseMenu();
 					return;
 				}
 
@@ -5116,6 +5169,12 @@ void BoneShakersTick(void)
 			BoneShakersUpdatePlayers();
 			BoneShakersUpdateWeapons();
 			BoneShakersUpdateWrongWayWarning();
+            if (onlineMode && gameState == GAMESTATE_PLAY)
+            {
+                u16 queued=pauseMenuActive ? 0U : (u8)(BoneShakersGetInput() & ~INPUT_START);
+                if(menuConsumedAction)queued&=(u16)~INPUT_A;
+                BoneNet_Queue(queued | (linkQuitRequested ? 0x0100U : 0U));
+            }
 			break;
 		}
 
@@ -5279,27 +5338,30 @@ void BoneShakersTick(void)
 		BoneShakersApplyFadeToBlack((u8)(PRE_RACE_FADE_TICKS - gameTimer));
 }
 
+static u16 BoneShakersVideoFields(void)
+{
+    /* Keep video interrupts enabled while rejecting a torn counter read. */
+    u16 fields,check=GetVsyncCounter();
+    do {fields=check;check=GetVsyncCounter();} while(fields!=check);
+    return fields;
+}
+
 int main(void)
 {
-	u8 frameDiv = 0;
-
-	BoneShakersInit();
-
-	for (;;)
-	{
-		if (onlineMode) BoneNet_Service();
-		WaitVsync(1);
-		if (onlineMode) BoneNet_Service();
-		frameDiv ^= 1;
-
-		if (frameDiv)
-		{
-			continue;
-		}
-
-		BoneShakersTick();
-		ArduboyDisplay();
-	}
-
-	return 0;
+    BoneShakersInit();
+    u16 nextTick=BoneShakersVideoFields();
+    for (;;)
+    {
+        if (onlineMode) BoneNet_Service();
+        u16 fields=BoneShakersVideoFields();
+        if ((s16)(fields-nextTick)<0) { WaitVsync(1); continue; }
+        /* Render time already spends video fields. Never add another blind
+         * half-rate wait, and bound catch-up after loading or a join pause. */
+        if ((s16)(fields-nextTick)>2) nextTick=fields;
+        nextTick+=2;
+        BoneShakersTick();
+        ArduboyDisplay();
+        if (onlineMode) BoneNet_Service();
+    }
+    return 0;
 }

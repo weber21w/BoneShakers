@@ -142,26 +142,42 @@ static int open_cable(const char *role,unsigned port){
 #ifndef BONE_TARGET_FRAME
 #define BONE_TARGET_FRAME 1000u
 #endif
+static unsigned profile_mode=0;
 static unsigned hook_ticks=0,hook_displays=0,hook_bad_r1=0;
-static unsigned canonical_ready=0;
+static unsigned canonical_ready=0,joins_observed=0;
 static uint32_t canonical_hash=0;
 static uint16_t word(cu_state_cpu_t*c,unsigned a);
 static uint32_t hash(uint32_t v,const uint8_t*p,unsigned n);
+static const char *instance_role="single";
+static uint32_t physical_hash(cu_state_cpu_t*c){
+ uint32_t h=2166136261u;
+ for(unsigned i=0;i<4;i++){
+  const uint8_t*p=c->sram+BONE_PLAYERS_ADDR+i*(BONE_PLAYERS_SIZE/4);
+  h=hash(h,p,13);h=hash(h,p+18,BONE_PLAYERS_SIZE/4-18);
+ }
+ h=hash(h,c->sram+BONE_STATS_ADDR,BONE_STATS_SIZE);
+ h=hash(h,c->sram+BONE_POSITIONS_ADDR,BONE_POSITIONS_SIZE);
+ h=hash(h,c->sram+BONE_SHOTS_ADDR,BONE_SHOTS_SIZE);
+ h=hash(h,c->sram+BONE_MINES_ADDR,BONE_MINES_SIZE);
+ h=hash(h,c->sram+BONE_PICKUPS_ADDR,BONE_PICKUPS_SIZE);
+ h=hash(h,c->sram+BONE_BALLOONS_ADDR,BONE_BALLOONS_SIZE);
+ h=hash(h,c->sram+BONE_POPS_ADDR,BONE_POPS_SIZE);
+ return hash(h,c->sram+BONE_RACE_ADDR,2);
+}
 static boole invariant_hook(auint pc){
+#ifdef BONE_RESTORED_PC
+ if(pc==BONE_RESTORED_PC){joins_observed++;
+  cu_state_cpu_t*c=cu_avr_get_state();
+  printf("%s JOIN frame=%u race=%u mask=%u hash=%08x\n",instance_role,
+         word(c,BONE_FRAME_ADDR),word(c,BONE_RACE_ADDR),BONE_JOIN_MASK(),physical_hash(c));fflush(stdout);
+ }
+#endif
  if(pc==BONE_TICK_PC || pc==BONE_DISPLAY_PC){
   if(pc==BONE_TICK_PC){
    hook_ticks++;
    cu_state_cpu_t*c=cu_avr_get_state();
-   if(!canonical_ready && word(c,BONE_FRAME_ADDR)==BONE_TARGET_FRAME){
-    uint32_t h=2166136261u;
-    /* AVR Player is 31 bytes. drawX/drawY/frame (13..17) are local camera
-     * scratch. Observe at the NEXT tick entry, after physics and rendering. */
-    for(unsigned i=0;i<4;i++){
-     const uint8_t*p=c->sram+BONE_PLAYERS_ADDR+i*(BONE_PLAYERS_SIZE/4);
-     h=hash(h,p,13);h=hash(h,p+18,BONE_PLAYERS_SIZE/4-18);
-    }
-    h=hash(h,c->sram+BONE_STATS_ADDR,BONE_STATS_SIZE);
-    canonical_hash=hash(h,c->sram+BONE_RACE_ADDR,2);canonical_ready=1;
+   if(!canonical_ready && word(c,profile_mode?BONE_RACE_ADDR:BONE_FRAME_ADDR)==BONE_TARGET_FRAME){
+    canonical_hash=physical_hash(c);canonical_ready=1;
    }
   }else hook_displays++;
   if(cu_avr_get_state()->iors[1]){hook_bad_r1++;if(hook_bad_r1<5)fprintf(stderr,"r1 nonzero pc=%x value=%u\n",pc,cu_avr_get_state()->iors[1]);}
@@ -170,12 +186,12 @@ static boole invariant_hook(auint pc){
 static uint16_t word(cu_state_cpu_t*c,unsigned a){return c->sram[a]|((uint16_t)c->sram[a+1]<<8);}
 static uint32_t hash(uint32_t v,const uint8_t*p,unsigned n){while(n--)v=(v^*p++)*16777619u;return v;}
 int main(int argc,char**argv){
- if(argc<3)return 2;int pair=argc>3,server=pair&&!strcmp(argv[2],"server");
+ if(argc<3)return 2;profile_mode=!strcmp(argv[2],"profile");int pair=argc>3,server=pair&&!strcmp(argv[2],"server");
  if(pair){cable_fd=open_cable(argv[2],strtoul(argv[3],0,10));if(cable_fd<0)return 2;}else cable_closed=1;
  if(!load_hex(argv[1]))return 2;
  memset(&headless_esp,0,sizeof headless_esp);headless_esp.serial_route=CU_ESP_SERIAL_TCP_SERIAL;headless_esp.uart_profile=CU_UART_PROFILE_FAST;
  cu_avr_autofuse(FALSE);cu_ctr_reset();cu_avr_reset();cu_avr_set_execution_hook(invariant_hook);
- unsigned rows,cyc,last=255,bad_timing=0,progress=0,target_at=0;uint32_t target_hash=0;int saw_multi=0,saw_online=0,saw_uart=0,saw_title=0;
+ unsigned rows,cyc,last=255,bad_timing=0,progress=0,target_at=0,play_at=0;uint32_t target_hash=0;int saw_multi=0,saw_online=0,saw_uart=0,saw_title=0;
  for(unsigned f=0;f<(pair?8000u:5000u);f++){
   cu_state_cpu_t*c=cu_avr_get_state();unsigned st=word(c,BONE_STATE_ADDR);auint buttons=0;
   if((f>=60&&f<66)||(f>=78&&f<84)||(f>=96&&f<102))buttons=CU_CTR_SNES_M_DOWN;
@@ -189,6 +205,12 @@ int main(int argc,char**argv){
   if(pair&&st==3&&f>165)buttons=(f%18u<6u)?CU_CTR_SNES_M_A:0;
   if(pair&&st==7)buttons=CU_CTR_SNES_M_B|((f&32u)?CU_CTR_SNES_M_LEFT:CU_CTR_SNES_M_RIGHT);
   if(!pair&&st==7)buttons=CU_CTR_SNES_M_B;
+  if(profile_mode){
+   buttons=0;if(f>=60&&f<66)buttons=CU_CTR_SNES_M_A;
+   if(st==3&&f>70)buttons=f%18<6?CU_CTR_SNES_M_A:0;
+   if(st==7)buttons=CU_CTR_SNES_M_B|((f&64)?CU_CTR_SNES_M_LEFT:CU_CTR_SNES_M_RIGHT);
+  }
+  if(st==7&&!play_at)play_at=f;
   cu_ctr_setsnes(0,buttons);run_frame(&rows,&cyc);if(pair)cable_pump();
   c=cu_avr_get_state();st=word(c,BONE_STATE_ADDR);
   if(st!=last){printf("%s f=%u state=%u title=%u multiplayer=%u link=%u online=%u frame=%u race=%u rows=%u cycles=%u\n",argv[2],f,st,c->sram[BONE_TITLE_ADDR],c->sram[BONE_MULTI_ADDR],c->sram[BONE_LINK_ADDR],c->sram[BONE_ONLINE_ADDR],word(c,BONE_FRAME_ADDR),word(c,BONE_RACE_ADDR),rows,cyc);fflush(stdout);last=st;}
@@ -196,12 +218,13 @@ int main(int argc,char**argv){
   if(f>20&&st==0)saw_title=1;if(st==1)saw_multi=1;
   if(st==2){saw_online=1;if(c->iors[CU_IO_UBRR0L]==61 && c->iors[CU_IO_UBRR0H]==0 && (c->iors[CU_IO_UCSR0A]&2))saw_uart=1;}
   unsigned tick=pair?word(c,BONE_FRAME_ADDR):word(c,BONE_RACE_ADDR);
-  if(st==7&&canonical_ready&&!target_at){target_at=f;target_hash=canonical_hash;printf("%s target tick=1000 world_hash=%08x observed_frame=%u\n",argv[2],target_hash,tick);}
+  if(st==7&&canonical_ready&&!target_at){target_at=f;target_hash=canonical_hash;printf("%s target tick=%u world_hash=%08x observed_frame=%u\n",argv[2],BONE_TARGET_FRAME,target_hash,tick);}
+  if(profile_mode&&target_at){printf("offline pacing: %u simulation ticks / %u video fields\n",word(c,BONE_RACE_ADDR),f-play_at);progress=1;break;}
   if(target_at&&f-target_at>120u){progress=1;break;}
   
   if(pair)usleep(1000);
  }
  printf("%s final_frame=%u final_race=%u\n",argv[2],word(cu_avr_get_state(),BONE_FRAME_ADDR),word(cu_avr_get_state(),BONE_RACE_ADDR));
  printf("%s RESULT title=%d multiplayer=%d online=%d uart57600=%d target=%d ticks=%u displays=%u bad_r1=%u bad_video_fields=%u hash=%08x\n",argv[2],saw_title,saw_multi,saw_online,saw_uart,progress,hook_ticks,hook_displays,hook_bad_r1,bad_timing,target_hash);
- return hook_bad_r1||bad_timing||(pair?!progress:!(saw_title&&saw_multi&&saw_online&&saw_uart));
+ return hook_bad_r1||bad_timing||((pair||profile_mode)?!progress:!(saw_title&&saw_multi&&saw_online&&saw_uart));
 }

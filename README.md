@@ -2,7 +2,8 @@
 
 Uzebox skeleton racing and battle, based on James Howard's Arduboy game and
 ported by Lee Weber (D3thAdd3r). Includes eight tracks, eight battle arenas,
-Grand Prix, two-console UzeLink, and two-to-four-player UzeNet online play.
+Grand Prix, two-console UzeLink, and four-seat UzeNet online play with bots
+and players joining during a race.
 
 **[Download the latest BONESHKR.UZE](https://github.com/weber21w/BoneShakers/releases/latest/download/BONESHKR.UZE)**
 
@@ -87,14 +88,23 @@ CPUs avoid walls and active trap plates.
 ## Multiplayer
 
 Choose MULTIPLAYER, then LINK GAME for a two-console UzeLink cable, or ONLINE
-GAME for two, three, or four consoles with one human per console. Remaining
-racer slots are CPUs. Every online player must use the same ROM build and
-player count. Player 1 chooses the course and race/battle mode after matching;
-other players wait. B cancels setup.
+GAME for up to four consoles with one human per console. The first player can
+start immediately with three bots. Players joining later take over a bot in
+place, keeping its position, speed, weapons, laps, balloons, and statistics.
+Everyone briefly freezes while the host transfers the current world, then
+continues the same race or battle. No player-count selection is needed.
 
-Online play requires an already-provisioned ESP8266 with UART-v4 UzeNet
-firmware and an authenticated Room connection. The game uses 57600 baud,
-PA7 wired to ESP GPIO0 for flow control, and PD3 reset. Cable play uses 9600
+Every online player must use the same ROM build. Player 1 chooses the course
+and race/battle mode; other players wait for that selection or join the ongoing
+match. B cancels setup. Seats remain assigned for the session: a human
+disconnect still ends the match; automatic replacement after disconnect,
+reconnection, and host migration are not implemented.
+
+Online play requires an already-provisioned ESP8266 and an authenticated Room
+connection. Both the Room and UART-v4 firmware (or CUzeBox endpoint) must support
+the four-seat drop-in extension, profile 9 with two-byte inputs. Installing the
+ROM alone does not update firmware or a published web emulator. The game uses
+57600 baud, PA7 wired to ESP GPIO0 for flow control, and PD3 reset. Cable play uses 9600
 baud and holds the ESP in reset. A gameplay connection loss produces LINK LOST
 after approximately six seconds of waiting for confirmed inputs.
 
@@ -102,7 +112,8 @@ Online humans are labeled PLAYER1 through PLAYER4. Single-player and cable
 modes use PLAYER/PLAYER2 and CPU labels; result markers follow the local racer.
 Finished humans switch to AI while the remaining humans complete the race.
 Online play waits for complete confirmed input frames; network latency can
-reduce the simulation rate. Room display names are not currently fetched.
+reduce the simulation rate. Input exchange overlaps rendering, and stalled
+exchanges do not redraw the world. Room display names are not currently fetched.
 
 ## Building and releases
 
@@ -174,18 +185,20 @@ python3 tests/test_gameplay_net.py --capture /tmp/boneshakers-menus
 ```
 
 The transport suite tests all player counts/slots, escaping, WAIT, dropped
-replies/retries, quit, cancellation/rejoin, malformed packets, timeout, and
-clock wrap. Gameplay tests run the actual state machine and compare canonical
-physics across all tracks/arenas, player viewpoints, and different waits,
-including controls, weapons, finishing, pause, quit, and errors. Optional menu
-captures require Python Pillow.
+replies/retries, solo play, frozen state upload/download/commit, quit,
+cancellation/rejoin, malformed packets, timeout, and clock wrap. Gameplay tests
+run the actual state machine and compare canonical physics across all
+tracks/arenas, player viewpoints, and different waits, including bot handoff,
+controls, weapons, finishing, pause, quit, and errors. Optional menu captures
+require Python Pillow.
 
 Actual AVR execution can be checked with an existing CUzeBox source checkout:
 
 ```sh
 python3 tests/emulator_smoke.py --emulator-root /path/to/cuzebox --pair
 python3 tests/test_online_pair.py --emulator-root /path/to/cuzebox \
-  --uzenet-root /path/to/uzenet-master --players 4
+  --uzenet-root /path/to/uzenet-master --players 4 --join-interval 12
+python3 tests/emulator_smoke.py --emulator-root /path/to/cuzebox --profile
 ```
 
 Online tests accept 2/3/4 players, require OpenSSL development tools and local
@@ -194,10 +207,17 @@ the Room's identity authorization test hook. UART/GPIO, firmware adapter,
 matchmaking, relay, and AVR game use their actual implementations. Logs go in
 `default/online-test/` or `default/online-test-4p/`; `--output` overrides this.
 
-Two and four headless CUzeBox instances have completed 200 online racing frames
-with matching physical-state checksums, distinct human slots, acceleration,
-and clean video/zero-register checks. Cable peers matched at frame 1,000.
-Physical hardware and public Room connections remain untested.
+The staggered four-console test starts with three bots, admits three humans
+during the race, compares state at every handoff, and checks all four consoles
+at simulation tick 1,024. The shorter simultaneous test checks tick 200. Both
+require distinct human slots, acceleration, matching physics, and clean
+video/zero-register checks. Cable peers matched at tick 1,000.
+
+Local native CUzeBox measurements improved online racing from about 6.3 to
+14.4 simulation ticks per second, close to offline racing at 14.5. The renderer
+still limits actual speed below the nominal 30 Hz target, and public-network
+latency may lower it further. Physical hardware and public Room connections
+remain untested.
 
 ## Credits and license
 

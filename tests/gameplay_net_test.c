@@ -9,16 +9,19 @@
 #undef main
 
 u8 sBuffer[DISPLAY_BUFFER_SIZE];
-static u8 raw_pad, mock_status, mock_slot, mock_mask, mock_wait;
+static u8 raw_pad, mock_status, mock_slot, mock_mask, mock_wait, mock_joining;
 static u16 confirmed[NUM_PLAYERS], sampled;
 static unsigned starts, stops, exchanges, serial_starts, serial_exchanges;
 u16 ReadJoypad(u8 port){(void)port;return raw_pad;}
 void WaitVsync(int count){(void)count;}
+u16 GetVsyncCounter(void){return 0;}
 void ArduboyClear(void){memset(sBuffer,0,sizeof sBuffer);}
 void ArduboyDisplay(void){}
-void BoneNet_Start(uint8_t count){starts++;mock_mask=(1u<<count)-1u;mock_status=BONE_NET_CONNECTING;}
+void BoneNet_Start(void){starts++;mock_mask=1;mock_status=BONE_NET_CONNECTING;}
 void BoneNet_Stop(void){stops++;mock_status=BONE_NET_OFF;}
 void BoneNet_Service(void){}
+bool BoneNet_Joining(void){return mock_joining;}
+void BoneNet_Queue(uint16_t input){sampled=input;}
 uint8_t BoneNet_Status(void){return mock_status;}
 uint8_t BoneNet_LocalPlayer(void){return mock_slot;}
 uint8_t BoneNet_HumanMask(void){return mock_mask;}
@@ -47,17 +50,17 @@ bool SerialLink_AbortComplete(void){return false;}
 uint8_t SerialLink_GetApproxPingFrames(void){return 0;}
 
 static void reset(void){
-    raw_pad=0;mock_slot=0;mock_mask=3;mock_status=BONE_NET_OFF;mock_wait=0;
+    raw_pad=0;mock_slot=0;mock_mask=3;mock_status=BONE_NET_OFF;mock_wait=mock_joining=0;
     memset(confirmed,0,sizeof confirmed);sampled=0;
     BoneShakersInit();
 }
 static void tick(u8 input){raw_pad=input;BoneShakersTick();}
 static void press(u8 input){tick(0);tick(input);}
 static void enter_online(u8 count,u8 slot){
-    reset();gameState=GAMESTATE_MULTIPLAYER;multiplayerSelection=count-1;
+    reset();gameState=GAMESTATE_MULTIPLAYER;multiplayerSelection=1;
     press(INPUT_A);
     assert(starts && onlineMode && linkMode && gameState==GAMESTATE_ONLINE_CONNECT);
-    mock_slot=slot;mock_status=BONE_NET_MATCHED;
+    mock_slot=slot;mock_mask=(1u<<count)-1u;mock_status=BONE_NET_MATCHED;
     tick(0);
     assert(localPlayerId==slot);
     assert(gameState==(slot==0?GAMESTATE_TRACK_SELECT:GAMESTATE_PRE_RACE));
@@ -197,6 +200,24 @@ static void test_pause_quit_error(void){
     assert(gameState==GAMESTATE_TITLE && !onlineMode);
     start_race(3,1,false,0);mock_status=BONE_NET_ERROR;tick(0);
     assert(gameState==GAMESTATE_LINK_LOST && !onlineMode && !linkMode);
+    start_race(3,1,false,0);mock_joining=1;mock_status=BONE_NET_ERROR;tick(0);
+    assert(gameState==GAMESTATE_LINK_LOST && !onlineMode && !linkMode);
+}
+static void test_bot_handoff(void){
+    start_race(1,0,true,5);
+    for(unsigned f=0;f<25;f++){pads(f,1);tick(0);}
+    World before,after;snapshot(&before);
+    u16 count=BoneNet_StateSize();assert(count && !(count&15) && count<=1536);
+    u8 image[1536];for(u16 i=0;i<count;i++)image[i]=BoneNet_StateByte(i,false,0);
+    u8 timer=gameTimer;mock_joining=1;tick(INPUT_B);assert(gameTimer==timer);
+    snapshot(&after);assert(!memcmp(&before,&after,sizeof before));mock_joining=0;
+    /* A newly connected console receives the live bot world, not a restart. */
+    start_race(4,2,false,0);
+    for(u16 i=0;i<count;i++)BoneNet_StateByte(i,true,image[i]);
+    mock_slot=2;BoneNet_StateRestored();snapshot(&after);
+    assert(!memcmp(&before,&after,sizeof before));assert(localPlayerId==2 && activeBattleArena==5 && battleMode);
+    u16 clock=raceTimer;confirmed[2]=INPUT_B;tick(0);
+    assert(raceTimer==clock+1 && players[2].acceleration&DRIVE_INPUT_THROTTLE);
 }
 static void write_frame(const char *directory,const char *name){
     char path[1024];snprintf(path,sizeof path,"%s/%s.pgm",directory,name);
@@ -209,7 +230,7 @@ static void write_frame(const char *directory,const char *name){
 }
 static void capture_menus(const char *directory){
     reset();titleSelection=3;BoneShakersRenderTitle();write_frame(directory,"title");
-    multiplayerSelection=3;BoneShakersRenderMultiplayer();write_frame(directory,"multiplayer");
+    multiplayerSelection=1;BoneShakersRenderMultiplayer();write_frame(directory,"multiplayer");
     mock_status=BONE_NET_CONNECTING;BoneShakersRenderOnlineConnect();write_frame(directory,"matching");
     mock_status=BONE_NET_MATCHED;localPlayerId=3;BoneShakersRenderOnlineConnect();write_frame(directory,"waiting-host");
     trackSelectLinkHost=true;selectedTrack=6;selectedMirror=true;
@@ -218,8 +239,8 @@ static void capture_menus(const char *directory){
     BoneShakersRenderTrackSelect();write_frame(directory,"host-arena");
 }
 int main(int argc,char **argv){
-    test_menu_and_setup();test_peer_determinism();test_humans_and_finish();test_pause_quit_error();
+    test_menu_and_setup();test_peer_determinism();test_humans_and_finish();test_pause_quit_error();test_bot_handoff();
     if(argc==2)capture_menus(argv[1]);
-    puts("PASS actual game: online 2/3/4 setup, all 8 race tracks/arenas, per-peer deterministic physics across WAIT fields, human controls/weapons/finish, pause/quit/error, cable roster");
+    puts("PASS actual game: online setup, all 8 race tracks/arenas, deterministic physics across WAIT fields, frozen bot handoff, human controls/weapons/finish, pause/quit/error, cable roster");
     return 0;
 }

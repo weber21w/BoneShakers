@@ -18,4 +18,5 @@ typedef int32_t s32;
 #define BTN_SELECT 128
 u16 ReadJoypad(u8 port);
 void WaitVsync(int count);
+u16 GetVsyncCounter(void);
 #endif

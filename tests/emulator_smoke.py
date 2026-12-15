@@ -26,7 +26,7 @@ static inline int SDL_PushEvent(SDL_Event*e){(void)e;return 1;}
 '''
 
 
-def build(emulator, work, elf, online=False):
+def build(emulator, work, elf, online=False, target=None):
     symbols, sizes = {}, {}
     for line in subprocess.check_output(['avr-nm', '-S', str(elf)], text=True).splitlines():
         parts = line.split()
@@ -37,10 +37,14 @@ def build(emulator, work, elf, online=False):
     names = {'STATE': 'gameState', 'TITLE': 'titleSelection', 'MULTI': 'multiplayerSelection',
              'LINK': 'linkMode', 'ONLINE': 'onlineMode', 'FRAME': 'linkFrame', 'RACE': 'raceTimer',
              'PLAYERS': 'players', 'STATS': 'raceStats'}
+    world = {'POSITIONS':'playerPositions', 'SHOTS':'boneShots', 'MINES':'skullMines',
+             'PICKUPS':'weaponPickupRespawn', 'BALLOONS':'battleBalloons', 'POPS':'battlePopTimer'}
+    names.update(world)
     defines = [f'-DBONE_{key}_ADDR={symbols[name] - 0x800000}' for key, name in names.items()]
     defines += [f'-DBONE_PLAYERS_SIZE={sizes["players"]}', f'-DBONE_STATS_SIZE={sizes["raceStats"]}',
                 f'-DBONE_TICK_PC={symbols["BoneShakersTick"] // 2}',
                 f'-DBONE_DISPLAY_PC={symbols["Display"] // 2}']
+    defines += [f'-DBONE_{key}_SIZE={sizes[name]}' for key,name in world.items()]
     # Enable only an instruction observer in the temporary emulator copy. The
     # original core calls this hook only in debugger builds; no opcodes change.
     core = (emulator / 'cu_avr.c').read_text()
@@ -54,13 +58,13 @@ def build(emulator, work, elf, online=False):
     sources = ['cu_avrc.c', 'cu_avrfg.c', 'cu_ctr.c', 'cu_multitap.c', 'cu_vdev.c', 'cu_uart.c']
     exe = work / 'smoke'
     command = [os.environ.get('CC', 'gcc'), '-std=gnu17', '-O2', '-ffunction-sections', '-fdata-sections',
-               '-DHEADLESS=1', '-DFLAG_NOCONSOLE=1', '-DFLAG_SELFCONT=1', '-DENABLE_ESP=1',
+               '-DHEADLESS=1', '-DFLAG_NOCONSOLE=1', '-DFLAG_SELFCONT=1', '-DENABLE_ESP=1', f'-DBONE_TARGET_FRAME={target or (200 if online else 1000)}',
                '-I' + str(work / 'include'), '-I' + str(emulator)]
     command += defines + [str(ROOT / ('tests/online_smoke.c' if online else 'tests/emulator_smoke.c')), str(work / 'cu_avr.c')]
     command += [str(emulator / name) for name in sources]
     if online:
         vendor = emulator / 'third_party/uzenet'
-        command += ['-DENABLE_UZENET=1', '-DENABLE_OPENSSL=1', '-DBONE_TARGET_FRAME=200',
+        command += [f'-DBONE_RESTORED_PC={symbols["BoneNet_StateRestored"] // 2}', '-DENABLE_UZENET=1', '-DENABLE_OPENSSL=1',
                     '-I'+str(vendor/'include')]
         command += [str(p) for p in sorted((vendor/'src').glob('*.c'))]
         command += ['-lssl', '-lcrypto']
@@ -104,12 +108,14 @@ def main():
     parser.add_argument('--emulator-root', type=Path, required=True)
     parser.add_argument('--elf', type=Path, default=ROOT / 'default/BoneShakers.elf')
     parser.add_argument('--rom', type=Path, default=ROOT / 'default/BoneShakers.hex')
-    parser.add_argument('--pair', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--pair', action='store_true')
+    mode.add_argument('--profile', action='store_true', help='measure 200 offline racing ticks')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='boneshakers-emulator-') as folder:
         work = Path(folder)
-        exe = build(args.emulator_root.resolve(), work, args.elf.resolve())
-        subprocess.run([str(exe), str(args.rom.resolve()), 'single'], check=True, timeout=30)
+        exe = build(args.emulator_root.resolve(), work, args.elf.resolve(), target=200 if args.profile else None)
+        subprocess.run([str(exe), str(args.rom.resolve()), 'profile' if args.profile else 'single'], check=True, timeout=30)
         if args.pair:
             pair(exe, args.rom.resolve(), work)
 

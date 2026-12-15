@@ -1,5 +1,7 @@
 /* Actual BoneShakers AVR + CUzeBox UART/ESP adapter + real local TLS/UDP Room.
  * Reuse only the offline fixture's peripheral stubs and observation helpers. */
+static unsigned online_mask(void);
+#define BONE_JOIN_MASK online_mask
 #define main offline_fixture_main
 #define cu_esp_txl unused_txl
 #define cu_esp_process_ipd unused_ipd
@@ -19,6 +21,7 @@ void cu_esp_txl(const char*,auint);
 sint32 cu_esp_process_ipd(void);
 sint32 cu_esp_net_send(uint32,sint8*,sint32,sint32);
 #include "cu_esp_uzenet.c"
+static unsigned online_mask(void){return un_client.lobby.active;}
 static SSL_CTX *tls_ctx;
 static SSL *tls;
 void cu_esp_txl(const char *p,auint n){
@@ -44,7 +47,7 @@ static void connect_room(void){
  tls=SSL_new(tls_ctx);SSL_set_fd(tls,fd);if(SSL_connect(tls)!=1)exit(4);fcntl(fd,F_SETFL,O_NONBLOCK);
 }
 int main(int argc,char **argv){
- if(argc!=3)return 2;unsigned humans=getenv("BONE_PLAYERS")?atoi(getenv("BONE_PLAYERS")):2;
+ if(argc!=3)return 2;instance_role=argv[2];unsigned humans=getenv("BONE_PLAYERS")?atoi(getenv("BONE_PLAYERS")):2;
  if(humans<2||humans>4)return 2;connect_room();if(!load_hex(argv[1]))return 2;
  memset(&headless_esp,0,sizeof headless_esp);
  headless_esp.serial_route=CU_ESP_SERIAL_ESP_MODULE;headless_esp.uart_profile=CU_UART_PROFILE_FAST;
@@ -53,20 +56,20 @@ int main(int argc,char **argv){
  headless_esp.user_input_mode=ESP_USER_MODE_UNVARNISHED;headless_esp.link_state[0]=CU_ESP_LS_OPEN;
  cu_avr_autofuse(FALSE);cu_ctr_reset();cu_avr_reset();headless_esp.reset_pin=1;cu_uzenet_reset();
  cu_avr_set_execution_hook(invariant_hook);
- unsigned rows,cyc,last=255,bad=0;int course=0,play=0,online=0;
+ unsigned rows,cyc,last=255,bad=0,play_at=0,pace_clock=0,epoch_seen=0,restore_seen=0;int course=0,play=0,online=0;
  struct timespec deadline;clock_gettime(CLOCK_MONOTONIC,&deadline);
  for(unsigned f=0;f<7000;f++){
   cu_state_cpu_t*c=cu_avr_get_state();unsigned st=word(c,BONE_STATE_ADDR);auint buttons=0;
   if((f>=60&&f<66)||(f>=78&&f<84)||(f>=96&&f<102))buttons=CU_CTR_SNES_M_DOWN;
-  for(unsigned k=0;k<humans-1;k++)if(f>=138+18*k&&f<144+18*k)buttons=CU_CTR_SNES_M_DOWN;
-  unsigned confirm=138+18*(humans-1);
+  if(f>=138&&f<144)buttons=CU_CTR_SNES_M_DOWN;
+  unsigned confirm=156;
   if((f>=114&&f<120)||(f>=confirm&&f<confirm+6))buttons=CU_CTR_SNES_M_A;
   if(st==3&&f>170){course=1;buttons=f%18<6?CU_CTR_SNES_M_A:0;}
-  if(st==7){play=1;buttons=CU_CTR_SNES_M_B|((f&64)?CU_CTR_SNES_M_LEFT:CU_CTR_SNES_M_RIGHT);}
+  if(st==7){if(!play || epoch_seen!=un_client.lobby.epoch || restore_seen!=joins_observed){play_at=f;pace_clock=word(c,BONE_RACE_ADDR);epoch_seen=un_client.lobby.epoch;restore_seen=joins_observed;}play=1;buttons=CU_CTR_SNES_M_B|((f&64)?CU_CTR_SNES_M_LEFT:CU_CTR_SNES_M_RIGHT);}
   cu_ctr_setsnes(0,buttons);run_frame(&rows,&cyc);cu_uzenet_tick(cu_avr_getcycle());
   c=cu_avr_get_state();st=word(c,BONE_STATE_ADDR);if(c->sram[BONE_ONLINE_ADDR])online=1;
   if(st!=last){printf("%s field=%u state=%u online=%u frame=%u race=%u endpoint=%u error=%u\n",argv[2],f,st,c->sram[BONE_ONLINE_ADDR],word(c,BONE_FRAME_ADDR),word(c,BONE_RACE_ADDR),un_client.state,un_client.error);fflush(stdout);last=st;}
-  if(f>60&&(rows!=262||cyc!=476840))bad++;
+  if(f>60&&(rows!=262||cyc!=476840)){bad++;fprintf(stderr,"%s bad timing field=%u rows=%u cycles=%u pc=%x state=%u race=%u\n",argv[2],f,rows,cyc,c->pc,st,word(c,BONE_RACE_ADDR));}
   if(st==15 || (play&&st!=7)){fprintf(stderr,"Unexpected game exit %u\n",st);return 5;}
   if(canonical_ready){
    printf("%s human top speeds:",argv[2]);
@@ -76,6 +79,7 @@ int main(int argc,char **argv){
     printf(" %u",speed);
    }
    printf(" car positions:");for(unsigned i=0;i<4;i++)printf(" (%d,%d)",(int16_t)word(c,BONE_PLAYERS_ADDR+i*31),(int16_t)word(c,BONE_PLAYERS_ADDR+i*31+2));puts("");
+   printf("%s pacing: %u simulation ticks / %u video fields\n",argv[2],word(c,BONE_RACE_ADDR)-pace_clock,f-play_at);
    printf("%s PASS online=%d host_course=%d play=%d frame=%u race=%u hash=%08x mask=%u bad_r1=%u bad_video=%u\n",argv[2],online,course,play,word(c,BONE_FRAME_ADDR),word(c,BONE_RACE_ADDR),canonical_hash,un_client.history.local,hook_bad_r1,bad);return !online||!play||bad||hook_bad_r1;}
   deadline.tv_nsec+=16666667;if(deadline.tv_nsec>=1000000000){deadline.tv_sec++;deadline.tv_nsec-=1000000000;}
   clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&deadline,0);
